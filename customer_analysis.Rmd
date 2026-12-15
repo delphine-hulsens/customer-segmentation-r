@@ -1,0 +1,653 @@
+---
+title: "Customer Segmentation for Marketing Activation"
+author: "Delphine Hulsens"
+date: "`r format(Sys.Date(), '%B %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: hide
+    theme: flatly
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, fig.width = 8, fig.height = 4.5)
+library(dplyr)
+library(readr)
+library(tidyr)
+library(ggplot2)
+library(lubridate)
+theme_set(theme_minimal(base_size = 12))
+```
+
+# Introduction
+
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nunito+Sans:wght@400;700&display=swap');
+
+body, h1, h2, h3, h4, p, li, td, th, .toc-content, #TOC {
+  font-family: "Nunito Sans", sans-serif;
+}
+.brief { border-left: 5px solid #2E7D5B; background: #EEF7F2; padding: 12px 18px; margin: 16px 0; font-size: 1.1em; }
+.summary { border: 2px solid #2E7D5B; border-radius: 8px; padding: 12px 18px; margin: 16px 0; background: #F6FBF8; }
+</style>
+
+<div class="brief">
+**The mission:** How can a company identify its most valuable customers and optimize marketing campaigns through customer segmentation?
+</div>
+
+<div class="summary">
+**Business Questions** 
+
+- Who are our best customers?
+- How does customer spending vary across the customer base?
+- Which customer profiles respond best to marketing campaigns?
+- Does previous campaign engagement influence future responsiveness?
+- How can these insights support better marketing targeting?
+</div>
+
+*Data: Customer Personality Analysis (Kaggle) · Tools: R, dplyr, ggplot2, tidyr, lubridate  ·  Methods: Exploratory Data Analysis, Customer Profiling, Spending-Based Segmentation, Campaign Response Analysis*
+
+# 1. Data import
+
+```{r import}
+# The file uses TAB as separator, not commas: read_tsv() is needed
+customers_raw <- read_tsv("data/marketing_campaign.csv")
+dim(customers_raw)
+glimpse(customers_raw)
+names(customers_raw)
+```
+<div class="summary">
+The dataset contains 2,240 customers and 29 variables describing their profile, spending, purchase channels and responses to marketing campaigns.
+</div>
+
+# 2. Data cleaning
+
+## 2.1 Checking data quality
+
+```{r quality}
+# Missing values per variable
+colSums(is.na(customers_raw))
+
+# Duplicate customers
+sum(duplicated(customers_raw$ID))
+
+# Variables with no variance
+unique(customers_raw$Z_CostContact)
+unique(customers_raw$Z_Revenue)
+
+# Numerical variables inspection
+summary(customers_raw$Year_Birth)
+summary(customers_raw$Income)
+
+# Categorical variables inspection
+table(customers_raw$Marital_Status)
+table(customers_raw$Education)
+```
+
+<div class="summary">
+**Data quality check: what I found**
+
+| Data Quality Issue | Impact |
+|---|---|
+| Missing income | 24 customers (1.1% of the dataset) |
+| Unrealistic birth years (1893, 1899, 1900) | 3 customers |
+| Extreme income value (666,666) | 1 customer |
+| Unclear marital status ("Alone", "Absurd", "YOLO") | 7 customers |
+| Non-standard education labels ("2n Cycle", "Graduation") | 2 categories |
+| Columns with a single value (`Z_CostContact`, `Z_Revenue`) | No analytical value |
+| Enrolment date stored as text instead of a date | Requires date conversion |
+
+Overall, the dataset shows good data quality. The identified issues affect only a small proportion of customers and can be addressed through standard data cleaning procedures. No major limitations were found that would prevent customer segmentation or campaign response analysis.
+</div>
+
+
+## 2.2 Cleaning decisions
+
+```{r cleaning}
+clients <- customers_raw %>%
+
+  # 1. Remove constant columns
+  select(-Z_CostContact, -Z_Revenue) %>%
+
+  # 2. Remove missing incomes and unrealistic values
+  filter(
+    !is.na(Income),
+    Year_Birth >= 1940,
+    Income < 200000
+  ) %>%
+
+  # 3. Standardize variables
+  mutate(
+    Living = case_when(
+      Marital_Status %in% c("Married", "Together") ~ "In a couple",
+      Marital_Status %in% c("Single", "Divorced", "Widow") ~ "Single",
+      TRUE ~ "Other"
+    ),
+
+    Education_level = factor(Education),
+
+    Dt_Customer = dmy(Dt_Customer)
+  )
+
+# Check the number of customers
+cat("Customers before cleaning:", nrow(customers_raw), "\n")
+cat("Customers after cleaning:", nrow(clients), "\n")
+```
+
+<div class="summary">
+| Data Quality Issue | Action |
+|---|---|
+| Missing income |  Removed (about 1% of the data) |
+| Unrealistic birth years (1893, 1899, 1900) |  Exclude records |
+| Extreme income (666,666) | Removed (outlier) |
+| Unclear marital status ("Alone", "Absurd", "YOLO") |  Recode as "Other" |
+| Columns with a single value (`Z_CostContact`, `Z_Revenue`) |  Drop variables |
+| Enrolment date stored as text |  Convert to Date format |
+
+After cleaning, the dataset remained highly representative of the original customer population while providing a more reliable basis for segmentation and marketing performance analysis. Original education categories were preserved to avoid introducing potentially incorrect equivalences between qualification levels.
+</div>
+
+
+
+# 3. New variables
+
+```{r variables}
+reference_year <- year(max(clients$Dt_Customer))
+
+clients <- clients %>%
+  mutate(
+
+    # Demographics
+    Age = reference_year - Year_Birth,
+
+    Age_group = cut(
+      Age,
+      breaks = c(0, 34, 49, 64, Inf),
+      labels = c("Under 35", "35-49", "50-64", "65+"),
+      right = TRUE
+    ),
+
+    # Family status
+    Children = Kidhome + Teenhome,
+
+    Parent = if_else(
+      Children > 0,
+      "Households with children",
+      "Households without children"
+    ),
+
+    # Customer value
+    Total_spent =
+      MntWines +
+      MntFruits +
+      MntMeatProducts +
+      MntFishProducts +
+      MntSweetProducts +
+      MntGoldProds,
+
+    Total_purchases =
+      NumWebPurchases +
+      NumCatalogPurchases +
+      NumStorePurchases,
+    
+
+    # Campaign behaviour
+    Campaigns_accepted =
+      AcceptedCmp1 +
+      AcceptedCmp2 +
+      AcceptedCmp3 +
+      AcceptedCmp4 +
+      AcceptedCmp5,
+
+    Campaign_responder = if_else(
+      Campaigns_accepted + Response > 0,
+      "Responder",
+      "Non-responder"
+    ),
+
+    # Income segmentation
+    Income_group = factor(
+      ntile(Income, 4),
+      labels = c(
+        "Low",
+        "Lower-middle",
+        "Upper-middle",
+        "High"
+      )
+    )
+  )
+
+# Quick verification
+summary(
+  select(
+    clients,
+    Age,
+    Children,
+    Total_spent,
+    Total_purchases,
+    Income
+  )
+)
+
+table(clients$Campaign_responder)
+
+
+```
+
+# 4. Customer Profiling
+## 4.1 Demographic profile
+
+```{r average_age}
+
+# Calculate average age and number of children
+
+demographic_summary <- clients %>%
+  summarise(
+    Avg_age = round(mean(Age), 1),
+    Avg_children = round(mean(Children), 1)
+  )
+
+# Display formatted table
+knitr::kable(
+  demographic_summary,
+  col.names = c(
+    "Average Age (years)",
+    "Average Number of Children"
+  ),
+  caption = "Customer Demographic Summary",
+  row.names = FALSE
+)
+```
+
+
+How much revenue does each group generate?
+
+```{r distributionByAge}
+clients %>%
+  count(Age_group) %>%
+  ggplot(aes(Age_group, n)) +
+  geom_col(fill = "#2E7D5B") +
+  labs(
+    title = "Customer Distribution by Age Group",
+    x = NULL,
+    y = "Number of Customers"
+  )
+```
+
+
+
+## 4.2 Economic profile
+```{r income-summary}
+
+# Summary statistics for customer income
+
+income_summary <- clients %>%
+  summarise(
+    Minimum = min(Income, na.rm = TRUE),
+    Q1 = quantile(Income, 0.25, na.rm = TRUE),
+    Median = median(Income, na.rm = TRUE),
+    Mean = mean(Income, na.rm = TRUE),
+    Q3 = quantile(Income, 0.75, na.rm = TRUE),
+    Maximum = max(Income, na.rm = TRUE)
+  )
+
+# Display formatted table
+knitr::kable(
+  income_summary,
+  digits = 0,
+  caption = "Customer Income Summary Statistics",
+  row.names = FALSE,
+  format.args = list(big.mark = ",")
+)
+```
+
+
+```{r income-distribution}
+
+ggplot(clients, aes(x = Income)) +
+  geom_histogram(binwidth = 5000, fill = "#2E7D5B", color = "white") +
+  geom_vline(xintercept = mean(clients$Income), linetype = "dashed") +
+  labs(title = "Distribution of yearly income",
+       x = "Yearly household income", y = "Number of customers")
+```
+
+<div class="summary">
+**Profile**
+The average customer income is 51,959, while the median income is 51,371.
+Half of the customers have an income between approximately 35,234 and 68,487.
+
+The income distribution shows substantial variation, which may help explain differences in customer purchasing behaviour.
+</div>
+
+
+## 4.3 Purchasing Behaviour
+Total spent in each product category
+
+
+```{r spending-distribution}
+spending <- data.frame(
+  category = c("Wines", "Fruits", "Meat", "Fish", "Sweets", "Gold"),
+  spent    = colSums(select(clients, MntWines, MntFruits, MntMeatProducts,
+                            MntFishProducts, MntSweetProducts, MntGoldProds))
+) %>%
+  mutate(share_pct = round(100 * spent / sum(spent)))
+
+knitr::kable(spending, row.names = FALSE)
+```
+
+```{r spending-chart}
+
+ggplot(
+  spending,
+  aes(
+    x = reorder(category, share_pct),
+    y = share_pct
+  )
+) +
+  geom_col(fill = "#2E7D5B") +
+  geom_text(
+    aes(label = paste0(share_pct, "%")),
+    hjust = -0.2,
+    size = 4
+  ) +
+  coord_flip() +
+  scale_y_continuous(
+    limits = c(0, max(spending$share_pct) * 1.15)
+  ) +
+  labs(
+    title = "Share of Total Spending by Product Category",
+    subtitle = "Contribution of each category to total customer spending",
+    x = NULL,
+    y = "Share of Total Spending (%)"
+  ) +
+  theme_minimal()
+```
+
+<div class="summary">
+Further analysis is needed to determine whether high spending is driven by a larger number of customers or higher spending per customer.
+</div>
+
+
+```{r income-spending}
+ggplot(clients, aes(x = Income, y = Total_spent, color = Parent)) +
+  geom_point(alpha = 0.8) +
+  scale_color_manual(values = c("Households without children" = "#C0723A", "Households with children" = "#2E7D5B")) +
+  labs(title = "Customer Spending by Income and Household Composition",
+       subtitle = "Relationship between income and spending by household type", 
+       x = "Annual Income", y = "Total Customer Spending", color = "Household")
+
+```
+
+<div class="summary">
+Are high-income customers necessarily our most valuable customers?
+</div>
+
+```{r income-spending-summary}
+spending_table <- clients %>%
+  group_by(Income_group, Parent) %>%
+  summarise(
+    Customers = n(),
+    Avg_spending = round(mean(Total_spent), 0),
+    .groups = "drop"
+  )
+knitr::kable(spending_table,
+             col.names = c("Income group", "Family", "Customers", "Average spending $"),
+             format.args = list(big.mark = ","),
+             align = "llrr")
+```
+
+<div class="summary">
+Spending rises with income, and at every income level households without children spend more.
+</div>
+
+# 5. Marketing Campaign Analysis
+
+```{r campaign-rates}
+# acceptance rate of each campaign (in %)
+campaign_rates <- data.frame(
+  campaign = c("Campaign 1", "Campaign 2", "Campaign 3",
+               "Campaign 4", "Campaign 5", "Last campaign"),
+  rate = c(mean(clients$AcceptedCmp1), mean(clients$AcceptedCmp2),
+           mean(clients$AcceptedCmp3), mean(clients$AcceptedCmp4),
+           mean(clients$AcceptedCmp5), mean(clients$Response))
+) %>%
+  mutate(rate = round(100 * rate, 1))
+
+#  bar chart
+ggplot(campaign_rates, aes(x = campaign, y = rate)) +
+  geom_col(fill = "#2E7D5B") +
+  labs(title = "Acceptance rate by campaign",
+       x = NULL, y = "Customers who accepted (%)")
+```
+
+```{r response-profiles}
+# Response rate to the last campaign, one profile at a time
+by_income <- clients %>%
+  group_by(Segment = Income_group) %>%
+  summarise(Customers = n(), Response_rate = round(100 * mean(Response), 1)) %>%
+  mutate(Profile = "Income")
+
+by_household <- clients %>%
+  group_by(Segment = Parent) %>%
+  summarise(Customers = n(), Response_rate = round(100 * mean(Response), 1)) %>%
+  mutate(Profile = "Household")
+
+by_living <- clients %>%
+  group_by(Segment = Living) %>%
+  summarise(Customers = n(), Response_rate = round(100 * mean(Response), 1)) %>%
+  mutate(Profile = "Living situation")
+
+by_education <- clients %>%
+  group_by(Segment = Education_level) %>%
+  summarise(Customers = n(), Response_rate = round(100 * mean(Response), 1)) %>%
+  mutate(Profile = "Education")
+
+by_age <- clients %>%
+  group_by(Segment = Age_group) %>%
+  summarise(Customers = n(), Response_rate = round(100 * mean(Response), 1)) %>%
+  mutate(Profile = "Age")
+
+# Stack the five small tables into one
+response_profiles <- bind_rows(
+  mutate(by_income,    Segment = as.character(Segment)),
+  mutate(by_household, Segment = as.character(Segment)),
+  mutate(by_living,    Segment = as.character(Segment)),
+  mutate(by_education, Segment = as.character(Segment)),
+  mutate(by_age,       Segment = as.character(Segment))
+) %>%
+  select(Profile, Segment, Customers, Response_rate)
+
+knitr::kable(
+  response_profiles,
+  col.names = c("Customer Profile", "Segment", "Customers", "Response Rate (%)"),
+  caption = "Campaign Response Rate by Customer Profile",
+  row.names = FALSE
+)
+```
+
+```{r response-profiles-chart}
+ggplot(response_profiles, aes(x = Segment, y = Response_rate)) +
+  geom_col(fill = "#2E7D5B") +
+  coord_flip() +
+  facet_wrap(~ Profile, scales = "free_y", ncol = 2) +
+  labs(title = "Campaign Response Rate by Customer Profile",
+       subtitle = "Response to the most recent marketing campaign",
+       x = NULL, y = "Response Rate (%)")
+```
+
+
+```{r loyalty-lift}
+
+loyalty_summary <- clients %>%
+  mutate(
+    Previous = if_else(
+      Campaigns_accepted > 0,
+      "Accepted before",
+      "Never accepted"
+    )
+  ) %>%
+  group_by(Previous) %>%
+  summarise(
+    Customers = n(),
+    Response_rate = mean(Response) * 100,
+    .groups = "drop"
+  )
+
+knitr::kable(
+  loyalty_summary,
+  digits = 1,
+  caption = "Campaign Response by Previous Engagement"
+)
+
+```
+
+
+```{r response-lift}
+# Calculate response lift based on previous campaign engagement
+
+response_lift <- loyalty_summary %>%
+  summarise(
+    Lift = Response_rate[Previous == "Accepted before"] /
+           Response_rate[Previous == "Never accepted"]
+  )
+
+knitr::kable(
+  response_lift,
+  digits = 2,
+  caption = "Response Lift"
+)
+```
+
+<div class="summary">
+
+This analysis examines customer responses to marketing campaigns.
+
+Three indicators are used:
+
+- Latest Campaign Response: whether a customer accepted the most recent campaign (Response).
+
+- Previous Campaign Engagement: whether a customer accepted at least one of the five earlier campaigns.
+
+- Response Lift: the ratio between the response rates of two customer groups.
+
+The objective is to identify customer characteristics associated with higher campaign responsiveness.
+
+Customers who previously accepted a marketing campaign showed a response rate approximately 4.9 times higher than customers with no previous campaign acceptance.
+
+</div>
+
+# 6. Sales channels 
+## Which sales channels account for the largest share of customer purchases?
+
+```{r channels-overall}
+# Total purchases per sales channel
+channels <- data.frame(
+  Channel   = c("Web", "Catalogue", "Store"),
+  Purchases = c(sum(clients$NumWebPurchases),
+                sum(clients$NumCatalogPurchases),
+                sum(clients$NumStorePurchases))
+) %>%
+  mutate(Share_pct = round(100 * Purchases / sum(Purchases), 1)) %>%
+  arrange(desc(Purchases))
+
+knitr::kable(
+  channels,
+  col.names = c("Sales Channel", "Number of Purchases", "Share (%)"),
+  caption = "Distribution of Purchases by Sales Channel",
+  row.names = FALSE
+)
+```
+
+# 7. Customer segmentation
+
+Who contributes the most to customer spending?
+
+Are high-spending customers more responsive to marketing campaigns?
+
+```{r customer-segmentation}
+
+# Segment customers based on median spending
+clients <- clients %>%
+  mutate(
+    Spending_group = if_else(
+      Total_spent > median(Total_spent),
+      "High Spenders",
+      "Low Spenders"
+    )
+  )
+
+# Compare customer segments
+segmentation <- clients %>%
+  group_by(Spending_group) %>%
+  summarise(
+    Customers = n(),
+    Avg_spending = round(mean(Total_spent), 1),
+    Total_spending = sum(Total_spent),
+    Response_rate = round(mean(Response) * 100, 1),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    Spending_share = round(
+      100 * Total_spending / sum(Total_spending), 1
+    )
+  )
+
+knitr::kable(
+  segmentation,
+  caption = "Customer Value Segmentation",
+  row.names = FALSE
+)
+```
+
+<div class="summary">
+
+High-spending customers represent approximately half of the customer base but account for around 91% of total recorded spending.
+
+They also show a higher response rate to the latest marketing campaign (21.1%) compared with low-spending customers (9.0%).
+
+This suggests that spending behaviour could be a useful criterion for customer targeting and retention strategies.
+
+</div>
+
+# 8. Three Marketing Recommendations
+
+- **1 Prioritize previously engaged customers:**
+
+Use previous campaign engagement as a targeting criterion for future marketing campaigns.
+
+Test targeted offers among previously engaged customers and compare their performance with other customer groups.
+
+- **2 Develop retention strategies for high-spending customers:**
+
+High-spending customers could be prioritized for loyalty initiatives, while differentiated campaigns could be tested to increase engagement among lower-spending customers.
+
+- **3 Test differentiated campaigns based on customer profiles:**
+
+Design separate campaign tests for high- and low-spending customers, adapting offers and messaging to their purchasing behaviour.
+
+# Conclusion
+
+This project explored customer purchasing behaviour, spending patterns and marketing campaign responsiveness using R.
+The objective was to identify valuable customer groups and explore opportunities to improve marketing targeting.
+
+**Key Findings:**
+
+- **1. Customer spending is highly concentrated:**
+
+High Spenders represent approximately 50% of customers but account for around 91% of total recorded spending.
+
+- **2. Previous campaign engagement is associated with higher response rates:**
+
+Customers who previously accepted a marketing campaign show a response rate of 40.8%, compared with 8.3% for customers who never accepted a campaign.
+This represents a response lift of approximately 4.9x.
+
+- **3. High Spenders respond more frequently to marketing campaigns:**
+
+High Spenders have a response rate of 21.1%, compared with 9.0% for Low Spenders.
+This suggests that customer spending could be a useful criterion for future marketing targeting.
+
+
+*Limitations: This analysis is based on historical customer data from the Customer Personality Analysis dataset.The findings show associations rather than causal relationships. Customer value was measured using recorded spending, not actual profitability.Additional information on campaign costs, profit margins and customer purchase history would be required to evaluate financial impact and long-term customer value.*
+
+*Data source: Customer Personality Analysis, Kaggle (Akash Patel).*
