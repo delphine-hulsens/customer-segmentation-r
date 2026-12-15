@@ -6,6 +6,11 @@
 **Tools:** R | dplyr | ggplot2 | tidyr | lubridate  
 **Dataset:** Customer Personality Analysis (Kaggle)
 
+## View the Full Analysis
+
+📊 [View Interactive HTML Report](https://delphine-hulsens.github.io/customer-segmentation-r/customer_analysis.html)
+
+💻 [View R Markdown Source Code](customer_analysis.Rmd)
 ---
 
 ## Project Overview
